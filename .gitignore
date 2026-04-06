@@ -23,6 +23,9 @@ logs/
 # macOS
 .DS_Store
 
+# Internal planning docs
+PLAN.md
+
 # Data (never commit wiki content or secrets)
 data/
 *.db
