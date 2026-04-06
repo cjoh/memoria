@@ -1,0 +1,30 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Frontend build
+frontend/dist/
+frontend/node_modules/
+
+# Runtime
+logs/
+*.log
+.env
+.env.local
+
+# macOS
+.DS_Store
+
+# Data (never commit wiki content or secrets)
+data/
+*.db
+*.db-wal
+*.db-shm
