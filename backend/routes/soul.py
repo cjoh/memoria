@@ -1,21 +1,24 @@
 """
-Soul editor and gateway health routes.
+Workspace file browser and gateway health routes.
 
-These features are optional and controlled by config:
-  - Soul editor: available when HERMES_MODE=true or MEMORIA_SOUL_FILE is set
-  - Gateway health: available when HERMES_MODE=true or MEMORIA_GATEWAY_URL is set
+Workspace: Memoria crawls all .md files in the configured workspace root
+and exposes them for reading and editing. Works with any agent that stores
+config/memory as markdown files (Hermes, OpenClaw, custom agents).
+
+Gateway health: optional, available in Hermes mode or via MEMORIA_GATEWAY_URL.
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from pathlib import Path
-import json, os, signal, subprocess, sys
+import json, os, signal, subprocess
 import urllib.request
 
 from config import (
     HERMES_MODE,
     MEMORIA_GATEWAY_URL,
-    get_soul_path,
+    WORKSPACE_SKIP_DIRS,
+    get_workspace_root,
     get_hermes_state_path,
     get_hermes_pid_path,
     get_capabilities,
@@ -24,63 +27,109 @@ from config import (
 router = APIRouter()
 
 
-# ── Capabilities ─────────────────────────────────────────────────────────────
+# ── Capabilities ──────────────────────────────────────────────────────────────
 
 @router.get("/capabilities")
 def capabilities():
-    """Expose which features are enabled in this deployment."""
     return get_capabilities()
 
 
-# ── Soul editor ───────────────────────────────────────────────────────────────
+# ── Workspace file discovery ──────────────────────────────────────────────────
 
-class SoulUpdate(BaseModel):
+def _safe_path(workspace: Path, rel: str) -> Path:
+    """Resolve a relative path within workspace, rejecting traversal attempts."""
+    target = (workspace / rel).resolve()
+    if not str(target).startswith(str(workspace.resolve())):
+        raise HTTPException(400, detail="Path outside workspace")
+    return target
+
+
+def _discover_files(root: Path) -> list[dict]:
+    """
+    Recursively discover all .md files under root.
+    Returns list of { path, name, size, dir } sorted by path.
+    Skips hidden directories and WORKSPACE_SKIP_DIRS.
+    """
+    files = []
+    try:
+        for entry in sorted(root.rglob("*.md")):
+            # Skip hidden paths and blocked dirs
+            parts = entry.relative_to(root).parts
+            skip = False
+            for part in parts:
+                if part.startswith(".") or part in WORKSPACE_SKIP_DIRS:
+                    skip = True
+                    break
+            if skip:
+                continue
+            rel = str(entry.relative_to(root))
+            parent = str(entry.parent.relative_to(root)) if entry.parent != root else ""
+            files.append({
+                "path": rel,
+                "name": entry.name,
+                "dir": parent,
+                "size": entry.stat().st_size,
+            })
+    except PermissionError:
+        pass
+    return files
+
+
+@router.get("/{profile}/files")
+def list_workspace_files(profile: str):
+    """Return all .md files discoverable in the workspace for this profile."""
+    workspace = get_workspace_root(profile)
+    if workspace is None or not workspace.exists():
+        return {"workspace": None, "files": [], "configured": False}
+    files = _discover_files(workspace)
+    return {
+        "workspace": str(workspace),
+        "files": files,
+        "configured": True,
+    }
+
+
+@router.get("/{profile}/file")
+def get_workspace_file(profile: str, path: str = Query(...)):
+    """Read a workspace file by relative path."""
+    workspace = get_workspace_root(profile)
+    if workspace is None:
+        raise HTTPException(404, detail="Workspace not configured")
+    target = _safe_path(workspace, path)
+    if not target.exists():
+        raise HTTPException(404, detail=f"File not found: {path}")
+    if not target.suffix == ".md":
+        raise HTTPException(400, detail="Only .md files are accessible")
+    return {"path": path, "content": target.read_text(), "exists": True}
+
+
+class FileUpdate(BaseModel):
     content: str
 
 
-@router.get("/{profile}/soul")
-def get_soul(profile: str):
-    path = get_soul_path(profile)
-    if path is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Soul editor not configured. Set HERMES_MODE=true or MEMORIA_SOUL_FILE."
-        )
-    if not path.exists():
-        return {"content": "", "exists": False, "path": str(path)}
-    return {"content": path.read_text(), "exists": True, "path": str(path)}
-
-
-@router.put("/{profile}/soul")
-def update_soul(profile: str, data: SoulUpdate):
-    path = get_soul_path(profile)
-    if path is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Soul editor not configured. Set HERMES_MODE=true or MEMORIA_SOUL_FILE."
-        )
-    if not path.parent.exists():
-        raise HTTPException(404, detail=f"Profile directory not found: {path.parent}")
-    path.write_text(data.content)
-    return {"saved": True, "path": str(path)}
+@router.put("/{profile}/file")
+def update_workspace_file(profile: str, path: str = Query(...), data: FileUpdate = ...):
+    """Write a workspace file by relative path."""
+    workspace = get_workspace_root(profile)
+    if workspace is None:
+        raise HTTPException(404, detail="Workspace not configured")
+    target = _safe_path(workspace, path)
+    if not target.suffix == ".md":
+        raise HTTPException(400, detail="Only .md files are writable")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(data.content)
+    return {"saved": True, "path": path}
 
 
 # ── Gateway health ────────────────────────────────────────────────────────────
 
 def _hermes_gateway_state(profile: str) -> dict:
-    """Read gateway state from Hermes state files."""
     state_path = get_hermes_state_path(profile)
     pid_path = get_hermes_pid_path(profile)
-
     result = {
-        "running": False,
-        "pid": None,
-        "platforms": {},
-        "gateway_state": "unknown",
-        "source": "hermes",
+        "running": False, "pid": None, "platforms": {},
+        "gateway_state": "unknown", "source": "hermes",
     }
-
-    # Try rich state file first
     if state_path and state_path.exists():
         try:
             data = json.loads(state_path.read_text())
@@ -102,8 +151,6 @@ def _hermes_gateway_state(profile: str) -> dict:
             return result
         except Exception:
             pass
-
-    # Fall back to pid file
     if pid_path and pid_path.exists():
         try:
             data = json.loads(pid_path.read_text())
@@ -112,21 +159,17 @@ def _hermes_gateway_state(profile: str) -> dict:
                 try:
                     os.kill(pid, 0)
                     result.update({
-                        "running": True,
-                        "pid": pid,
-                        "gateway_state": "running",
-                        "_argv": data.get("argv"),
+                        "running": True, "pid": pid,
+                        "gateway_state": "running", "_argv": data.get("argv"),
                     })
                 except (ProcessLookupError, PermissionError):
                     pass
         except Exception:
             pass
-
     return result
 
 
 def _generic_gateway_state() -> dict:
-    """Poll a generic health URL for gateway status."""
     if not MEMORIA_GATEWAY_URL:
         return {"running": False, "gateway_state": "not_configured", "platforms": {}}
     try:
@@ -141,11 +184,8 @@ def _generic_gateway_state() -> dict:
             }
     except Exception as e:
         return {
-            "running": False,
-            "gateway_state": "unreachable",
-            "platforms": {},
-            "error": str(e),
-            "source": "url",
+            "running": False, "gateway_state": "unreachable",
+            "platforms": {}, "error": str(e), "source": "url",
         }
 
 
@@ -153,15 +193,8 @@ def _generic_gateway_state() -> dict:
 def gateway_health(profile: str):
     caps = get_capabilities()
     if not caps["gateway_health"]:
-        raise HTTPException(
-            status_code=404,
-            detail="Gateway monitoring not configured. Set HERMES_MODE=true or MEMORIA_GATEWAY_URL."
-        )
-    if HERMES_MODE:
-        state = _hermes_gateway_state(profile)
-    else:
-        state = _generic_gateway_state()
-    # Don't expose internal argv to the client
+        raise HTTPException(404, detail="Gateway monitoring not configured.")
+    state = _hermes_gateway_state(profile) if HERMES_MODE else _generic_gateway_state()
     state.pop("_argv", None)
     return state
 
@@ -169,56 +202,31 @@ def gateway_health(profile: str):
 @router.post("/{profile}/gateway/restart")
 def gateway_restart(profile: str):
     if not HERMES_MODE:
-        raise HTTPException(
-            status_code=400,
-            detail="Gateway restart is only available in Hermes mode."
-        )
-
-    # Read current state to get argv for restart
+        raise HTTPException(400, detail="Gateway restart is only available in Hermes mode.")
     state_path = get_hermes_state_path(profile)
     pid_path = get_hermes_pid_path(profile)
     argv = None
-
-    if state_path and state_path.exists():
-        try:
-            data = json.loads(state_path.read_text())
-            argv = data.get("argv")
-            pid = data.get("pid")
-            if pid:
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except (ProcessLookupError, PermissionError):
-                    pass
-        except Exception:
-            pass
-    elif pid_path and pid_path.exists():
-        try:
-            data = json.loads(pid_path.read_text())
-            argv = data.get("argv")
-            pid = data.get("pid")
-            if pid:
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except (ProcessLookupError, PermissionError):
-                    pass
-        except Exception:
-            pass
-
-    # Build restart command
-    if argv:
-        cmd = list(argv)
-    elif profile == "default":
-        cmd = ["hermes", "gateway", "run", "--replace"]
-    else:
-        cmd = ["hermes", "--profile", profile, "gateway", "run", "--replace"]
-
+    for path in [state_path, pid_path]:
+        if path and path.exists():
+            try:
+                data = json.loads(path.read_text())
+                argv = data.get("argv")
+                pid = data.get("pid")
+                if pid:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                break
+            except Exception:
+                pass
+    cmd = list(argv) if argv else (
+        ["hermes", "gateway", "run", "--replace"] if profile == "default"
+        else ["hermes", "--profile", profile, "gateway", "run", "--replace"]
+    )
     try:
-        subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
         return {"restarted": True}
     except Exception as e:
         raise HTTPException(500, detail=f"Failed to restart gateway: {e}")

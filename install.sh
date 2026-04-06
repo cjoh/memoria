@@ -19,7 +19,7 @@ INSTALL_DIR="${HOME}/projects/memoria"
 PORT=3300
 HERMES_MODE=false
 HERMES_HOME="${HOME}/.hermes"
-SOUL_FILE=""
+WORKSPACE=""
 GATEWAY_URL=""
 SETUP_AUTOSTART=true
 OS="$(uname -s)"
@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
     --port)         PORT="$2"; shift 2 ;;
     --hermes)       HERMES_MODE=true; shift ;;
     --hermes-home)  HERMES_HOME="$2"; shift 2 ;;
-    --soul-file)    SOUL_FILE="$2"; shift 2 ;;
+    --workspace)    WORKSPACE="$2"; shift 2 ;;
     --gateway-url)  GATEWAY_URL="$2"; shift 2 ;;
     --no-autostart) SETUP_AUTOSTART=false; shift ;;
     --help)
@@ -46,6 +46,12 @@ done
 if [[ "$HERMES_MODE" == "false" && -d "${HERMES_HOME}" ]]; then
   echo "→ Detected Hermes installation at ${HERMES_HOME}"
   HERMES_MODE=true
+fi
+
+# Auto-detect OpenClaw if no workspace set and not in Hermes mode
+if [[ "$HERMES_MODE" == "false" && -z "$WORKSPACE" && -d "${HOME}/.openclaw" ]]; then
+  echo "→ Detected OpenClaw at ~/.openclaw"
+  WORKSPACE="${HOME}/.openclaw"
 fi
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -122,7 +128,7 @@ ENV_FILE="${INSTALL_DIR}/.env"
     echo "HERMES_HOME=${HERMES_HOME}"
   else
     echo "HERMES_MODE=false"
-    [[ -n "${SOUL_FILE}" ]]   && echo "MEMORIA_SOUL_FILE=${SOUL_FILE}"
+    [[ -n "${WORKSPACE}" ]]   && echo "MEMORIA_WORKSPACE=${WORKSPACE}"
     [[ -n "${GATEWAY_URL}" ]] && echo "MEMORIA_GATEWAY_URL=${GATEWAY_URL}"
   fi
 } > "${ENV_FILE}"
@@ -158,7 +164,7 @@ if [[ "${SETUP_AUTOSTART}" == "true" ]]; then
     <dict>
         <key>HERMES_MODE</key><string>${HERMES_MODE_STR}</string>
         <key>HERMES_HOME</key><string>${HERMES_HOME}</string>
-        $([ -n "$SOUL_FILE" ]   && echo "<key>MEMORIA_SOUL_FILE</key><string>${SOUL_FILE}</string>")
+        $([ -n "$WORKSPACE" ]   && echo "<key>MEMORIA_WORKSPACE</key><string>${WORKSPACE}</string>")
         $([ -n "$GATEWAY_URL" ] && echo "<key>MEMORIA_GATEWAY_URL</key><string>${GATEWAY_URL}</string>")
     </dict>
     <key>RunAtLoad</key><true/>

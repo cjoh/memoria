@@ -1,32 +1,28 @@
 """
 Memoria configuration.
 
-Mode is controlled by environment variables:
+Environment variables:
 
-  HERMES_MODE=true        Enable Hermes-specific features (soul editor, gateway health,
-                          profile discovery from ~/.hermes/profiles/).
-                          Defaults to false.
+  HERMES_MODE=true        Enable Hermes-specific features (profile discovery,
+                          gateway health via state files). Defaults to false.
+                          Auto-detected if HERMES_HOME exists on disk.
 
   HERMES_HOME             Path to Hermes home directory.
-                          Only used when HERMES_MODE=true.
                           Defaults to ~/.hermes.
 
   MEMORIA_DATA_DIR        Root directory for Memoria data in standalone mode.
-                          Only used when HERMES_MODE=false.
                           Defaults to ~/.memoria.
 
-  MEMORIA_SOUL_FILE       Path to the agent config/soul file to expose in the editor.
-                          In Hermes mode this is auto-resolved per profile.
-                          In standalone mode, set this to any markdown file you want
-                          editable from the UI (e.g. /path/to/SOUL.md).
-                          Defaults to empty (soul editor disabled in standalone mode).
+  MEMORIA_WORKSPACE       Path to agent workspace to expose in the Files browser.
+                          Memoria will discover all .md files here recursively.
+                          In Hermes mode this is auto-set per profile.
+                          Examples:
+                            MEMORIA_WORKSPACE=~/.openclaw
+                            MEMORIA_WORKSPACE=~/my-agent
 
-  MEMORIA_GATEWAY_URL     URL of a JSON health endpoint for your agent's gateway.
-                          In Hermes mode this is read from Hermes state files directly.
-                          In standalone mode, if set, the UI polls this URL and shows
-                          the gateway status panel.
-                          Expected response: { "running": bool, "platforms": {...} }
-                          Defaults to empty (gateway panel disabled in standalone mode).
+  MEMORIA_GATEWAY_URL     URL of a JSON health endpoint for your agent gateway.
+                          In Hermes mode this is read from Hermes state files.
+                          Expected: { "running": bool, "platforms": { ... } }
 
   MEMORIA_PORT            Port to listen on. Defaults to 3300.
 """
@@ -34,23 +30,32 @@ Mode is controlled by environment variables:
 import os
 from pathlib import Path
 
-# ── Mode ────────────────────────────────────────────────────────────────────
-
-HERMES_MODE: bool = os.environ.get("HERMES_MODE", "false").lower() in ("1", "true", "yes")
-
-# ── Hermes-specific paths (only relevant when HERMES_MODE=true) ──────────────
+# ── Paths ─────────────────────────────────────────────────────────────────────
 
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
 HERMES_PROFILES_ROOT = HERMES_HOME / "profiles"
-
-# ── Standalone paths (only relevant when HERMES_MODE=false) ──────────────────
-
 MEMORIA_DATA_DIR = Path(os.environ.get("MEMORIA_DATA_DIR", Path.home() / ".memoria"))
 
-# ── Shared optional config ────────────────────────────────────────────────────
+# ── Mode ──────────────────────────────────────────────────────────────────────
+# Explicit env var, or auto-detect if HERMES_HOME exists
+_hermes_env = os.environ.get("HERMES_MODE", "").lower()
+if _hermes_env in ("1", "true", "yes"):
+    HERMES_MODE = True
+elif _hermes_env in ("0", "false", "no"):
+    HERMES_MODE = False
+else:
+    HERMES_MODE = HERMES_HOME.exists()
 
-MEMORIA_SOUL_FILE: str = os.environ.get("MEMORIA_SOUL_FILE", "")
+# ── Optional config ───────────────────────────────────────────────────────────
+MEMORIA_WORKSPACE: str = os.environ.get("MEMORIA_WORKSPACE", "")
 MEMORIA_GATEWAY_URL: str = os.environ.get("MEMORIA_GATEWAY_URL", "")
+
+# Directories to never walk when discovering workspace files
+WORKSPACE_SKIP_DIRS = {
+    "wiki", "profiles", "venv", "node_modules", ".git",
+    "__pycache__", "logs", "sandboxes", "dist", "build",
+    "cron", "sessions", "cache", "tmp", "temp",
+}
 
 ARTIFACT_DIRS = [
     "notes", "briefings", "decisions", "people",
@@ -89,7 +94,6 @@ def get_wiki_root(profile: str) -> Path:
 
 
 def get_env_path(profile: str) -> Path:
-    """Return path to the .env / secrets file for a profile."""
     if HERMES_MODE:
         if profile == "default":
             return HERMES_HOME / ".env"
@@ -100,22 +104,25 @@ def get_env_path(profile: str) -> Path:
         return MEMORIA_DATA_DIR / "profiles" / profile / "secrets.env"
 
 
-def get_soul_path(profile: str) -> Path | None:
+def get_workspace_root(profile: str) -> Path | None:
     """
-    Return the path to the soul/agent-config file for a profile, or None if
-    the soul editor is not configured for this deployment.
+    Return the workspace root for a profile — the directory Memoria will
+    crawl for markdown files to expose in the Files browser.
+
+    In Hermes mode: auto-resolved per profile.
+    In standalone mode: MEMORIA_WORKSPACE env var, or None if not set.
     """
     if HERMES_MODE:
         if profile == "default":
-            return HERMES_HOME / "SOUL.md"
-        return HERMES_PROFILES_ROOT / profile / "SOUL.md"
-    elif MEMORIA_SOUL_FILE:
-        return Path(MEMORIA_SOUL_FILE)
+            return HERMES_HOME
+        path = HERMES_PROFILES_ROOT / profile
+        return path if path.exists() else None
+    elif MEMORIA_WORKSPACE:
+        return Path(MEMORIA_WORKSPACE).expanduser()
     return None
 
 
 def get_hermes_state_path(profile: str) -> Path | None:
-    """Return path to Hermes gateway state JSON, or None if not in Hermes mode."""
     if not HERMES_MODE:
         return None
     if profile == "default":
@@ -124,7 +131,6 @@ def get_hermes_state_path(profile: str) -> Path | None:
 
 
 def get_hermes_pid_path(profile: str) -> Path | None:
-    """Return path to Hermes gateway PID file, or None if not in Hermes mode."""
     if not HERMES_MODE:
         return None
     if profile == "default":
@@ -139,11 +145,10 @@ def ensure_wiki_dirs(profile: str):
 
 
 def get_capabilities() -> dict:
-    """Return a dict describing which features are available in this deployment."""
     return {
         "hermes_mode": HERMES_MODE,
-        "soul_editor": HERMES_MODE or bool(MEMORIA_SOUL_FILE),
+        "workspace": True,  # always available when workspace root is resolvable
         "gateway_health": HERMES_MODE or bool(MEMORIA_GATEWAY_URL),
         "gateway_health_url": MEMORIA_GATEWAY_URL if not HERMES_MODE else None,
-        "version": "0.2.0",
+        "version": "0.3.0",
     }

@@ -36,17 +36,30 @@ export interface GatewayHealth {
   running: boolean
   pid: number | null
   gateway_state: string
-  platforms: Record<string, { state: string; updated_at: string }>
+  platforms: Record<string, { state: string; updated_at?: string; error_code?: string }>
   source?: string
   error?: string
 }
 
 export interface Capabilities {
   hermes_mode: boolean
-  soul_editor: boolean
+  workspace: boolean
   gateway_health: boolean
   gateway_health_url: string | null
   version: string
+}
+
+export interface WorkspaceFile {
+  path: string
+  name: string
+  dir: string
+  size: number
+}
+
+export interface WorkspaceIndex {
+  workspace: string | null
+  files: WorkspaceFile[]
+  configured: boolean
 }
 
 export const api = {
@@ -107,10 +120,12 @@ export const api = {
       fetch(`${BASE}/secrets/${profile}/${key}`, { method: 'DELETE' }).then(r => r.json()),
   },
   soul: {
-    get: (profile: string): Promise<{ content: string; exists: boolean }> =>
-      fetch(`${BASE}/soul/${profile}/soul`).then(r => r.json()),
-    update: (profile: string, content: string): Promise<{ saved: boolean }> =>
-      fetch(`${BASE}/soul/${profile}/soul`, {
+    files: (profile: string): Promise<WorkspaceIndex> =>
+      fetch(`${BASE}/soul/${profile}/files`).then(r => r.json()),
+    getFile: (profile: string, path: string): Promise<{ path: string; content: string }> =>
+      fetch(`${BASE}/soul/${profile}/file?path=${encodeURIComponent(path)}`).then(r => r.json()),
+    updateFile: (profile: string, path: string, content: string): Promise<{ saved: boolean }> =>
+      fetch(`${BASE}/soul/${profile}/file?path=${encodeURIComponent(path)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content }),

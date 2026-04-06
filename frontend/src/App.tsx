@@ -44,7 +44,7 @@ export default function App() {
     { id: 'wiki', label: 'Wiki', icon: <BookOpen size={16} /> },
     { id: 'briefings', label: 'Briefings', icon: <Radio size={16} /> },
     { id: 'secrets', label: 'Secrets', icon: <Key size={16} /> },
-    ...(caps?.soul_editor ? [{ id: 'soul' as Page, label: 'Soul', icon: <Sparkles size={16} /> }] : []),
+    ...(caps?.workspace ? [{ id: 'soul' as Page, label: 'Files', icon: <Sparkles size={16} /> }] : []),
   ]
 
   const handleNavClick = (id: Page) => {
