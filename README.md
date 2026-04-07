@@ -128,7 +128,77 @@ Hermes mode enables:
 
 ---
 
-## Agent integration
+## MCP Server
+
+Memoria ships a native MCP server so any MCP-compatible agent gets `memoria_search`, `memoria_write`, and workspace tools as first-class native tools — no HTTP approval, no subprocess wrapping.
+
+### Tools
+
+| Tool | Description |
+|---|---|
+| `search` | Full-text search across all artifacts |
+| `list_artifacts` | List artifacts, optionally filtered by type |
+| `get_artifact` | Read a specific artifact by ID |
+| `write` | Create a new artifact |
+| `update` | Update an existing artifact |
+| `delete` | Delete an artifact |
+| `workspace_files` | List all .md files in the agent workspace |
+| `workspace_read` | Read any workspace markdown file |
+| `workspace_write` | Write any workspace markdown file |
+| `list_profiles` | List available profiles |
+
+### Hermes
+
+Add to `~/.hermes/config.yaml`:
+
+```yaml
+mcp_servers:
+  memoria:
+    command: "/path/to/memoria/venv/bin/python"
+    args: ["/path/to/memoria/backend/mcp_server.py"]
+    env:
+      HERMES_MODE: "true"
+```
+
+Restart Hermes. Tools appear as `mcp_memoria_search`, `mcp_memoria_write`, etc.
+
+### Claude Desktop
+
+Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "memoria": {
+      "command": "/path/to/memoria/venv/bin/python",
+      "args": ["/path/to/memoria/backend/mcp_server.py"],
+      "env": {
+        "MEMORIA_WORKSPACE": "/path/to/your/agent/home"
+      }
+    }
+  }
+}
+```
+
+### OpenClaw
+
+```json
+{
+  "mcpServers": {
+    "memoria": {
+      "command": "/path/to/memoria/venv/bin/python",
+      "args": ["/path/to/memoria/backend/mcp_server.py"],
+      "env": {
+        "MEMORIA_WORKSPACE": "~/.openclaw"
+      }
+    }
+  }
+}
+```
+
+---
+
+## Agent integration (direct API)
 
 To write to Memoria from your agent's code:
 
